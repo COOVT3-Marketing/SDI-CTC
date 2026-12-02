@@ -1,0 +1,49 @@
+name: SDI CTC Click-to-Call Bot
+
+on:
+  repository_dispatch:
+    types: [form_submitted]
+  workflow_dispatch:
+    inputs:
+      user_phone:
+        description: 'Phone number'
+        required: true
+        default: '5551234567'
+      user_state:
+        description: 'US State'
+        required: false
+        default: 'California'
+      user_zip:
+        description: 'Zip code'
+        required: false
+        default: '90001'
+
+jobs:
+  run-ctc-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies & Chromium
+        run: |
+          node -v
+          npm -v
+          npm install --no-audit --no-fund
+          npx playwright install chromium
+
+      - name: Run Click-to-Call Bot
+        env:
+          USER_PHONE: ${{ github.event.client_payload.user_phone || inputs.user_phone }}
+          USER_STATE: ${{ github.event.client_payload.user_state || inputs.user_state }}
+          USER_ZIP: ${{ github.event.client_payload.user_zip || inputs.user_zip }}
+          FORM_TIMESTAMP: ${{ github.event.client_payload.form_timestamp }}
+          ROW_NUMBER: ${{ github.event.client_payload.row_number }}
+          LANDING_PAGE_URL: ${{ secrets.LANDING_PAGE_URL }}
+          GOOGLE_WEBHOOK_URL: ${{ secrets.GOOGLE_WEBHOOK_URL }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x960x24" node bot.js
