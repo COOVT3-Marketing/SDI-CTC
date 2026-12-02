@@ -8,7 +8,7 @@ app.use(express.json());
 
 const PORT = Number(process.env.PORT || 3000);
 const WEBHOOK_SECRET = (process.env.WEBHOOK_SECRET || '').trim();
-const MAX_CONCURRENT = Math.max(1, Number(process.env.MAX_CONCURRENT || 10));
+const MAX_CONCURRENT = Math.max(1, Number(process.env.MAX_CONCURRENT || 3));
 
 const queue = [];
 let activeCount = 0;
@@ -19,7 +19,6 @@ function launchBot(job) {
 
   const childEnv = {
     ...process.env,
-    DISPLAY: process.env.DISPLAY || ':99',
     USER_PHONE: String(job.user_phone || ''),
     USER_STATE: String(job.user_state || 'California'),
     USER_ZIP: String(job.user_zip || ''),
@@ -31,14 +30,7 @@ function launchBot(job) {
     `[START] Row=${job.row_number || '-'} | Phone=${job.user_phone} | Active=${activeCount}/${MAX_CONCURRENT} | Queued=${queue.length}`
   );
 
-  const args = process.platform === 'linux'
-    ? ['xvfb-run', '--auto-servernum', '--server-args=-screen 0 1280x960x24', 'node', botFile]
-    : ['node', botFile];
-
-  const cmd = args[0];
-  const cmdArgs = args.slice(1);
-
-  const child = spawn(cmd, cmdArgs, { env: childEnv, stdio: 'inherit' });
+  const child = spawn('node', [botFile], { env: childEnv, stdio: 'inherit' });
 
   child.on('close', (code) => {
     activeCount--;
