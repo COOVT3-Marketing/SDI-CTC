@@ -61,7 +61,7 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   const browser = await chromium.launch({
-    headless: false,
+    headless: true,
     args: [
       '--disable-blink-features=AutomationControlled',
       '--no-sandbox',
