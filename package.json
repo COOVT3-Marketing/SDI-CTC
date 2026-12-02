@@ -1,0 +1,12 @@
+{
+  "name": "sdi-ctc-bot",
+  "version": "1.0.0",
+  "description": "SDI CTC Click-to-Call Playwright automation",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "dependencies": {
+    "playwright": "^1.48.0"
+  }
+}
