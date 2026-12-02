@@ -27,12 +27,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json') }}
+
       - name: Install dependencies & Chromium
         run: |
-          node -v
-          npm -v
-          npm install --no-audit --no-fund
-          npx playwright install chromium
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install chromium
+          fi
 
       - name: Run Click-to-Call Bot
         env:
