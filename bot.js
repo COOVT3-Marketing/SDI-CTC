@@ -13,8 +13,128 @@ const DEFAULT_SERVER = 'http://gate.decodo.com:10002';
 const DEFAULT_USERNAME = process.env.PROXY_USERNAME || '';
 const DEFAULT_PASSWORD = process.env.PROXY_PASSWORD || '';
 
+const US_STATE_MAP = {
+  al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california',
+  co: 'colorado', ct: 'connecticut', de: 'delaware', fl: 'florida', ga: 'georgia',
+  hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana', ia: 'iowa',
+  ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine', md: 'maryland',
+  ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi', mo: 'missouri',
+  mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'new_hampshire', nj: 'new_jersey',
+  nm: 'new_mexico', ny: 'new_york', nc: 'north_carolina', nd: 'north_dakota', oh: 'ohio',
+  ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhode_island', sc: 'south_carolina',
+  sd: 'south_dakota', tn: 'tennessee', tx: 'texas', ut: 'utah', vt: 'vermont',
+  va: 'virginia', wa: 'washington', wv: 'west_virginia', wi: 'wisconsin', wy: 'wyoming',
+  dc: 'district_of_columbia'
+};
+
 const getRandomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function formatStateForProxy(rawState) {
+  if (!rawState) return '';
+  const cleaned = rawState.toLowerCase().trim().replace(/^us_/, '').replace(/\s+/g, '_');
+  return US_STATE_MAP[cleaned] || cleaned;
+}
+
+function buildProxyConfig(baseServer, baseUsername, basePassword, rawState) {
+  let finalUsername = baseUsername;
+  const formattedState = formatStateForProxy(rawState);
+  if (formattedState && baseUsername) {
+    const randomSession = getRandomInt(100000, 999999);
+    finalUsername = `user-${baseUsername}-country-us-state-us_${formattedState}-session-${randomSession}`;
+  }
+
+  let serverUrl = baseServer;
+  if (!/^https?:\/\//i.test(serverUrl) && !/^socks5:\/\//i.test(serverUrl)) {
+    serverUrl = `http://${serverUrl}`;
+  }
+
+  try {
+    const parsed = new URL(serverUrl);
+    return {
+      server: `${parsed.protocol}//${parsed.host}`,
+      username: finalUsername,
+      password: basePassword
+    };
+  } catch {
+    return {
+      server: DEFAULT_SERVER,
+      username: finalUsername,
+      password: basePassword
+    };
+  }
+}
+
+async function createBrowserSession(baseServer, baseUsername, basePassword, rawState) {
+  const proxyConfig = buildProxyConfig(baseServer, baseUsername, basePassword, rawState);
+  const browser = await chromium.launch({
+    headless: true,
+    args: [
+      '--disable-blink-features=AutomationControlled',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--no-zygote'
+    ],
+    proxy: baseUsername ? proxyConfig : undefined
+  });
+
+  const context = await browser.newContext({
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1',
+    viewport: { width: 393, height: 852 },
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true,
+    locale: 'en-US',
+    timezoneId: 'America/New_York'
+  });
+
+  const page = await context.newPage();
+  page.setDefaultTimeout(25000);
+
+  page.on('response', (res) => {
+    if (res.status() >= 400) {
+      console.log(`[HTTP ${res.status()}] ${res.url()}`);
+    }
+  });
+
+  page.on('requestfailed', (req) => {
+    const errText = req.failure()?.errorText || 'unknown';
+    if (!errText.includes('ERR_ABORTED')) {
+      console.log(`[REQ FAILED] ${req.url()} -> ${errText}`);
+    }
+  });
+
+  return { browser, page };
+}
+
+async function navigateResilient(page, url) {
+  let response = null;
+  try {
+    response = await page.goto(url, { waitUntil: 'commit', timeout: 30000 });
+  } catch (err) {
+    const currentUrl = page.url();
+    if (!currentUrl || currentUrl === 'about:blank' || currentUrl.startsWith('chrome-error://')) {
+      throw err;
+    }
+    console.log(`[WARN] goto commit slow (${err.message.split('\n')[0]}), checking loaded page...`);
+  }
+
+  await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => {
+    console.log('[WARN] domcontentloaded took >15s, continuing with available DOM...');
+  });
+
+  const finalUrl = page.url();
+  if (!finalUrl || finalUrl === 'about:blank' || finalUrl.startsWith('chrome-error://')) {
+    throw new Error(`Failed to open valid page. Current URL: ${finalUrl}`);
+  }
+
+  if (response && response.status() >= 400) {
+    throw new Error(`Target responded with HTTP ${response.status()}`);
+  }
+}
 
 (async () => {
   if (!USER_PHONE) {
@@ -32,76 +152,53 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const baseUsername = envUser || DEFAULT_USERNAME;
   const basePassword = envPass || DEFAULT_PASSWORD;
 
-  let finalUsername = baseUsername;
-  if (USER_STATE && baseUsername) {
-    const formattedState = USER_STATE.toLowerCase().trim().replace(/\s+/g, '_');
-    const randomSession = getRandomInt(100000, 999999);
-    finalUsername = `user-${baseUsername}-country-us-state-us_${formattedState}-session-${randomSession}`;
-  }
-
-  let serverUrl = baseServer;
-  if (!/^https?:\/\//i.test(serverUrl) && !/^socks5:\/\//i.test(serverUrl)) {
-    serverUrl = `http://${serverUrl}`;
-  }
-
-  let proxyConfig;
-  try {
-    const parsed = new URL(serverUrl);
-    proxyConfig = {
-      server: `${parsed.protocol}//${parsed.host}`,
-      username: finalUsername,
-      password: basePassword
-    };
-  } catch {
-    proxyConfig = {
-      server: DEFAULT_SERVER,
-      username: finalUsername,
-      password: basePassword
-    };
-  }
-
-  const browser = await chromium.launch({
-    headless: true,
-    args: [
-      '--disable-blink-features=AutomationControlled',
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--no-zygote'
-    ],
-    proxy: proxyConfig
-  });
-
-  const context = await browser.newContext({
-    userAgent:
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1',
-    viewport: { width: 393, height: 852 },
-    deviceScaleFactor: 3,
-    isMobile: true,
-    hasTouch: true,
-    locale: 'en-US',
-    timezoneId: 'America/New_York'
-  });
-
-  const page = await context.newPage();
-  const startTime = Date.now();
+  let browser = null;
+  let page = null;
+  let startTime = Date.now();
 
   try {
     console.log(`1. Opening ${TARGET_URL}`);
-    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const maxAttempts = 2;
+    let lastNavError = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (browser) {
+        await browser.close().catch(() => {});
+      }
+      const session = await createBrowserSession(baseServer, baseUsername, basePassword, USER_STATE);
+      browser = session.browser;
+      page = session.page;
+      startTime = Date.now();
+
+      try {
+        await navigateResilient(page, TARGET_URL);
+        lastNavError = null;
+        break;
+      } catch (err) {
+        lastNavError = err;
+        console.log(`[WARN] Attempt ${attempt}/${maxAttempts} failed: ${err.message.split('\n')[0]}`);
+        if (attempt < maxAttempts) {
+          await delay(1500);
+        }
+      }
+    }
+
+    if (lastNavError) {
+      throw lastNavError;
+    }
+
     await delay(2500);
 
     console.log('2. Scrolling & reading session...');
     const scrollSteps = [350, 750, 1200, 1600, 2100];
     for (const pos of scrollSteps) {
-      await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'smooth' }), pos);
+      await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'smooth' }), pos).catch(() => {});
       await page.mouse.move(getRandomInt(50, 300), getRandomInt(100, 500)).catch(() => {});
       await delay(getRandomInt(3500, 5000));
     }
 
     console.log('3. Scrolling back to top...');
-    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' })).catch(() => {});
     await delay(2000);
 
     await page
@@ -208,7 +305,10 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await delay(1500);
   } catch (err) {
     console.error('[BOT ERROR]', err.message);
+    process.exitCode = 1;
   } finally {
-    await browser.close();
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
   }
 })();
